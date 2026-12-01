@@ -173,41 +173,34 @@ const PagedMemoList = (props: Props) => {
             {/* Loading indicator for pagination */}
             {isFetchingNextPage && <Skeleton showCreator={props.showCreator} count={2} />}
 
-            {/* Empty state or back-to-top button */}
-            {!isFetchingNextPage && (
-              <>
-                {!hasNextPage && sortedMemoList.length === 0 ? (
-                  <div className="w-full mt-12 mb-8 flex flex-col justify-center items-center italic">
-                    <Empty />
-                    <p className="mt-2 text-muted-foreground">{t("message.no-data")}</p>
-                  </div>
-                ) : (
-                  <div className="w-full opacity-70 flex flex-row justify-center items-center my-4">
-                    <BackToTop />
-                  </div>
-                )}
-              </>
+            {/* Empty state */}
+            {!isFetchingNextPage && !hasNextPage && sortedMemoList.length === 0 && (
+              <div className="w-full mt-12 mb-8 flex flex-col justify-center items-center italic">
+                <Empty />
+                <p className="mt-2 text-muted-foreground">{t("message.no-data")}</p>
+              </div>
             )}
           </>
         )}
       </div>
+      <BackToTop />
     </MentionResolutionProvider>
   );
 
   return children;
 };
 
-const BackToTop = () => {
+export const BackToTop = () => {
   const t = useTranslate();
-  const [isVisible, setIsVisible] = useState(false);
+  const [isVisible, setIsVisible] = useState(() => (typeof window !== "undefined" ? window.scrollY > 0 : false));
 
   useEffect(() => {
     const handleScroll = () => {
-      const shouldShow = window.scrollY > 400;
-      setIsVisible(shouldShow);
+      setIsVisible(window.scrollY > 0);
     };
 
-    window.addEventListener("scroll", handleScroll);
+    handleScroll();
+    window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
@@ -218,15 +211,21 @@ const BackToTop = () => {
     });
   };
 
-  // Don't render if not visible
   if (!isVisible) {
     return null;
   }
 
   return (
-    <Button variant="ghost" onClick={scrollToTop}>
-      {t("router.back-to-top")}
-      <ArrowUpIcon className="ml-1 w-4 h-auto" />
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={scrollToTop}
+      aria-label={t("router.back-to-top")}
+      title={t("router.back-to-top")}
+      className="fixed bottom-6 right-4 sm:right-6 z-30 rounded-full shadow-md border-border bg-card/90 backdrop-blur-sm hover:bg-accent"
+    >
+      <ArrowUpIcon className="w-4 h-4" />
+      <span className="hidden sm:inline">{t("router.back-to-top")}</span>
     </Button>
   );
 };
