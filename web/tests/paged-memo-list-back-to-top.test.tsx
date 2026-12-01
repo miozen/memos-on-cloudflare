@@ -22,20 +22,29 @@ describe("BackToTop", () => {
     window.scrollTo = originalScrollTo;
   });
 
-  it("stays hidden at top (scrollY === 0) and appears as soon as page scrolls down", () => {
-    render(<BackToTop />);
+  it("stays hidden at top (scrollY === 0) and renders compact icon-only buttons when scrolled", () => {
+    const onQuickRecord = vi.fn();
+    render(<BackToTop onQuickRecord={onQuickRecord} />);
 
     expect(screen.queryByRole("button", { name: "router.back-to-top" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "editor.any-thoughts" })).not.toBeInTheDocument();
 
     Object.defineProperty(window, "scrollY", { configurable: true, writable: true, value: 10 });
     fireEvent.scroll(window);
 
-    const button = screen.getByRole("button", { name: "router.back-to-top" });
-    expect(button).toBeInTheDocument();
-    expect(button.className).toContain("fixed");
-    expect(button.className).toContain("right-4");
+    const quickRecordButton = screen.getByRole("button", { name: "editor.any-thoughts" });
+    const backToTopButton = screen.getByRole("button", { name: "router.back-to-top" });
 
-    fireEvent.click(button);
+    expect(quickRecordButton).toBeInTheDocument();
+    expect(backToTopButton).toBeInTheDocument();
+    expect(backToTopButton.textContent).toBe("");
+    expect(quickRecordButton.className).toContain("h-9");
+    expect(backToTopButton.className).toContain("h-9");
+
+    fireEvent.click(quickRecordButton);
+    expect(onQuickRecord).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(backToTopButton);
     expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
 
     Object.defineProperty(window, "scrollY", { configurable: true, writable: true, value: 0 });

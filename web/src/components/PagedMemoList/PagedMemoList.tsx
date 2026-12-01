@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUpIcon } from "lucide-react";
+import { ArrowUpIcon, SquarePenIcon } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MentionResolutionProvider } from "@/components/MemoContent/MentionResolutionContext";
 import { deriveDefaultCreateTimeFromFilters } from "@/components/MemoEditor/utils/deriveDefaultCreateTime";
@@ -88,6 +88,7 @@ const PagedMemoList = (props: Props) => {
   const { filters } = useMemoFilterContext();
 
   const showMemoEditor = props.showMemoEditor ?? false;
+  const editorContainerRef = useRef<HTMLDivElement>(null);
   const defaultCreateTime = useMemo(() => deriveDefaultCreateTimeFromFilters(filters), [filters]);
 
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useInfiniteMemos(
@@ -158,14 +159,16 @@ const PagedMemoList = (props: Props) => {
         ) : (
           <>
             {showMemoEditor ? (
-              <Suspense fallback={null}>
-                <MemoEditor
-                  className="mb-2"
-                  cacheKey="home-memo-editor"
-                  placeholder={t("editor.any-thoughts")}
-                  defaultCreateTime={defaultCreateTime}
-                />
-              </Suspense>
+              <div ref={editorContainerRef}>
+                <Suspense fallback={null}>
+                  <MemoEditor
+                    className="mb-2"
+                    cacheKey="home-memo-editor"
+                    placeholder={t("editor.any-thoughts")}
+                    defaultCreateTime={defaultCreateTime}
+                  />
+                </Suspense>
+              </div>
             ) : null}
             <MemoFilters />
             {sortedMemoList.map((memo) => props.renderer(memo))}
@@ -183,14 +186,23 @@ const PagedMemoList = (props: Props) => {
           </>
         )}
       </div>
-      <BackToTop />
+      <BackToTop
+        onQuickRecord={
+          showMemoEditor
+            ? () => {
+                window.scrollTo({ top: 0, behavior: "smooth" });
+                editorContainerRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
+              }
+            : undefined
+        }
+      />
     </MentionResolutionProvider>
   );
 
   return children;
 };
 
-export const BackToTop = () => {
+export const BackToTop = ({ onQuickRecord }: { onQuickRecord?: () => void }) => {
   const t = useTranslate();
   const [isVisible, setIsVisible] = useState(() => (typeof window !== "undefined" ? window.scrollY > 0 : false));
 
@@ -216,17 +228,30 @@ export const BackToTop = () => {
   }
 
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      onClick={scrollToTop}
-      aria-label={t("router.back-to-top")}
-      title={t("router.back-to-top")}
-      className="fixed bottom-6 right-4 sm:right-6 z-30 rounded-full shadow-md border-border bg-card/90 backdrop-blur-sm hover:bg-accent"
-    >
-      <ArrowUpIcon className="w-4 h-4" />
-      <span className="hidden sm:inline">{t("router.back-to-top")}</span>
-    </Button>
+    <div className="fixed bottom-6 right-4 sm:right-6 z-30 flex flex-col items-center gap-2">
+      {onQuickRecord && (
+        <Button
+          variant="default"
+          size="icon"
+          onClick={onQuickRecord}
+          aria-label={t("editor.any-thoughts")}
+          title={t("editor.any-thoughts")}
+          className="h-9 w-9 rounded-full shadow-md hover:opacity-90 active:scale-95 transition-all"
+        >
+          <SquarePenIcon className="w-4 h-4" />
+        </Button>
+      )}
+      <Button
+        variant="outline"
+        size="icon"
+        onClick={scrollToTop}
+        aria-label={t("router.back-to-top")}
+        title={t("router.back-to-top")}
+        className="h-9 w-9 rounded-full shadow-md border-border bg-card/90 backdrop-blur-sm hover:bg-accent active:scale-95 transition-all"
+      >
+        <ArrowUpIcon className="w-4 h-4" />
+      </Button>
+    </div>
   );
 };
 
