@@ -1,46 +1,23 @@
-# 当前开发计划
+# CURRENT_PLAN.md
 
-本文只保留阶段级视角。详细功能清单与验收用例以仓库源码、测试和 CI 为准（[README.md](../README.md)、[worker/tests](../worker/tests)、[web/tests](../web/tests)、[.github/workflows/deploy.yml](../.github/workflows/deploy.yml)），避免形成第二套冲突计划。
+## 当前阶段
 
-## Current Phase
+- 阶段：日常 UI 与交互优化（Memos on Cloudflare Workers）
+- 目标：将右下角浮动回到顶部按钮优化为紧凑纯向上箭头图标，并在其上方新增快速记录按钮（仅在存在笔记编辑器时显示），仅在页面向下滚动后出现（`scrollY > 0`）。
 
-“折叠长笔记无限震荡修复、审计问题修复及右侧悬浮回到顶部按钮改造（`e13739a`）”均已完成本地验证并提交推送，交由 Cloudflare Workers Builds 完成生产构建与线上体验验证。
+## 本次已完成
 
-## Goal
+- 精简 [PagedMemoList.tsx](file:///wsl.localhost/Ubuntu/home/mio/projects/memos-on-cloudflare/web/src/components/PagedMemoList/PagedMemoList.tsx) 中的 `BackToTop` 浮动操作区：
+  - 回到顶部按钮改为紧凑纯向上箭头图标（`ArrowUpIcon`，`h-9 w-9` 圆形按钮），去掉“回到顶部”文字；
+  - 在回到顶部上方新增快速记录按钮（`SquarePenIcon`，`h-9 w-9` 圆形按钮，仅当 `showMemoEditor` 为 `true` 时传入 `onQuickRecord` 并显示），点击后平滑滚动至顶部并聚焦 `MemoEditor` 文本框（`preventScroll: true`）；
+  - 页面未向下滚动（`scrollY <= 0`）时保持隐藏，向下滚动（`scrollY > 0`）后出现。
+- 更新单元测试 [paged-memo-list-back-to-top.test.tsx](file:///wsl.localhost/Ubuntu/home/mio/projects/memos-on-cloudflare/web/tests/paged-memo-list-back-to-top.test.tsx)，验证 `scrollY === 0` 隐藏、`scrollY > 0` 展示紧凑圆形按钮（`h-9` 且无文字）以及点击触发 `onQuickRecord` 与 `window.scrollTo({ top: 0, behavior: "smooth" })`。
+- 代码提交：`4e44994918f3bcda1695fd381522d0c20437665c`（`4e44994`）。
 
-保持现有架构与依赖配置稳定，完成本轮修复与页面交互调整同步至 `origin/main`；生产构建由 Cloudflare Workers Builds 完成，折叠滚动表现、右侧回到顶部体验与 Workers AI 效果在实际运行环境中验证。
+## 验收口径与最新验证结果
 
-## Completed
-
-- 此前基线：`096cd99`（核心协作与架构文档基线）→ `2597f3a`（折叠震荡与审计问题修复）。
-- 本轮已提交更新（`e13739a`）：
-  - 将 `PagedMemoList` 内的 `BackToTop` 调整为右侧固定悬浮胶囊按钮，且在 `window.scrollY > 0` 时立即显示、`scrollY === 0` 时隐藏，输入框保持不吸顶以保留完整阅读空间（`web/src/components/PagedMemoList/PagedMemoList.tsx`、`web/tests/paged-memo-list-back-to-top.test.tsx`）。
-
-## In Progress
-
-- 推送本轮提交至 `origin/main`。
-
-## Remaining
-
-1. 推送后由 Cloudflare Workers Git 集成执行生产构建与部署（D006 / D011），并在实际运行环境中验证长笔记折叠滚动、右侧悬浮回顶体验与 Workers AI 标签建议效果。
-2. 后续可选改进（如 `personal_access_tokens` / `shortcuts` 并发保护、SSE 事件广播评估等）按需再议。
-
-## Acceptance Criteria
-
-- 五类核心文件存在，职责清晰，引用路径有效，无同一事实双份维护。
-- `git diff --check` 无错误；不修改项目依赖、锁文件或构建配置以适配本地环境。
-- 本地轻量验证通过：`npx tsc --noEmit`、`npm test`（53/53）、`npm --prefix web exec tsc -- --noEmit --skipLibCheck`、`npm --prefix web test`（31 文件 175/175）、改动文件 Biome 检查（不要求本地运行 `npm run build:web` / `npm run ci:build`）。
-- 提交并推送至 `origin/main` 后，HANDOFF 的 Cross-machine Ready 才允许改为 YES。
-
-## Validation
-
-- Performed：WSL Node v22.23.4 下执行 `npx tsc --noEmit`、`npm test`（53/53，未改后端代码前已通过）、`npm --prefix web exec tsc -- --noEmit --skipLibCheck`、`npm --prefix web test`（31 文件 / 175 用例）、改动文件 Biome 检查与 `git diff --check`。
-- Pending：Cloudflare Workers Builds 生产构建与线上实际环境验证。
-
-## Blockers
-
-- 无环境阻塞。
-
-## Next Action
-
-推送 `main` 至 `origin/main` → 核对工作区 CLEAN 且与远端同步 → 在 Cloudflare Workers 运行环境中验证线上构建与页面体验。
+- `npm --prefix web exec tsc -- --noEmit --skipLibCheck`：通过（WSL Node `v22.23.4`）
+- `npm --prefix web test`：通过（`31` 个测试文件，`175` 条测试通过）
+- `npx biome check src/components/PagedMemoList/PagedMemoList.tsx tests/paged-memo-list-back-to-top.test.tsx`（于 `web/` 下）：通过（`Checked 2 files in 19ms. No fixes applied.`）
+- `git diff --check`：通过
+- 注：本地未执行前端生产构建（遵循 [DECISIONS.md](docs/DECISIONS.md) D006 / D011，生产构建由 Cloudflare Workers Builds 完成）。
