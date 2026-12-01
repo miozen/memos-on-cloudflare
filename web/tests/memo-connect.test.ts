@@ -78,4 +78,48 @@ describe("memoServiceClient", () => {
     expect(created.visibility).toBe(Visibility.PUBLIC);
     expect(created.createTime).toEqual({ seconds: Math.floor(Date.parse("2026-06-01T00:00:00.000Z") / 1000), nanos: 0 });
   });
+
+  it("serializes UID-based outgoing REFERENCE relations without NaN and drops comments/incoming relations", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ relations: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const { memoServiceClient } = await import("@/connect");
+    await memoServiceClient.setMemoRelations({
+      name: "memos/alpha123",
+      relations: [
+        {
+          memo: { name: "memos/alpha123" },
+          relatedMemo: { name: "memos/targetUidXYZ" },
+          type: 1,
+        },
+        {
+          memo: { name: "memos/otherMemo" },
+          relatedMemo: { name: "memos/alpha123" },
+          type: 1,
+        },
+        {
+          memo: { name: "memos/alpha123" },
+          relatedMemo: { name: "memos/commentUid1" },
+          type: 2,
+        },
+      ],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/memos/alpha123/relations");
+    expect(JSON.parse(String(init.body))).toEqual({
+      relations: [
+        {
+          relatedMemoName: "memos/targetUidXYZ",
+          relatedMemoId: "targetUidXYZ",
+          type: "REFERENCE",
+        },
+      ],
+    });
+  });
 });

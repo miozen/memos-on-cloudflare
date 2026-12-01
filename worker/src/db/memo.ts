@@ -30,36 +30,44 @@ export interface ListMemosOpts {
   readableByUserId?: number;
 }
 
-export async function createMemo(
+export interface CreateMemoData {
+  uid: string;
+  creatorId: number;
+  content: string;
+  visibility: string;
+  payload?: string;
+  createdTs?: number;
+  updatedTs?: number;
+  pinned?: boolean;
+}
+
+export function prepareCreateMemoStatement(
   db: D1Database,
-  data: {
-    uid: string;
-    creatorId: number;
-    content: string;
-    visibility: string;
-    payload?: string;
-    createdTs?: number;
-    updatedTs?: number;
-    pinned?: boolean;
-  }
-): Promise<MemoRow> {
+  data: CreateMemoData,
+  options?: { returning?: boolean },
+): D1PreparedStatement {
   const payload = data.payload || "{}";
   const pinned = data.pinned ? 1 : 0;
-
-  let query: string;
-  let params: (string | number)[];
+  const returningClause = options?.returning ? " RETURNING *" : "";
 
   if (data.createdTs && data.updatedTs) {
-    query = `INSERT INTO memo (uid, creator_id, content, visibility, payload, pinned, created_ts, updated_ts)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`;
-    params = [data.uid, data.creatorId, data.content, data.visibility, payload, pinned, data.createdTs, data.updatedTs];
-  } else {
-    query = `INSERT INTO memo (uid, creator_id, content, visibility, payload, pinned)
-             VALUES (?, ?, ?, ?, ?, ?) RETURNING *`;
-    params = [data.uid, data.creatorId, data.content, data.visibility, payload, pinned];
+    const query = `INSERT INTO memo (uid, creator_id, content, visibility, payload, pinned, created_ts, updated_ts)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)${returningClause}`;
+    return db
+      .prepare(query)
+      .bind(data.uid, data.creatorId, data.content, data.visibility, payload, pinned, data.createdTs, data.updatedTs);
   }
 
-  return (await db.prepare(query).bind(...params).first<MemoRow>())!;
+  const query = `INSERT INTO memo (uid, creator_id, content, visibility, payload, pinned)
+             VALUES (?, ?, ?, ?, ?, ?)${returningClause}`;
+  return db.prepare(query).bind(data.uid, data.creatorId, data.content, data.visibility, payload, pinned);
+}
+
+export async function createMemo(
+  db: D1Database,
+  data: CreateMemoData,
+): Promise<MemoRow> {
+  return (await prepareCreateMemoStatement(db, data, { returning: true }).first<MemoRow>())!;
 }
 
 export async function getMemoByUid(

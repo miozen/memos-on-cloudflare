@@ -39,7 +39,7 @@ Schema 与索引依次由 [0001_initial.sql](../migrations/0001_initial.sql)、[
 - JWT_SECRET 必配；KV 可选；附件上限 100MB；静态资源经 `run_worker_first` 让 API 路径优先生效（[wrangler.toml](../wrangler.toml)）。
 - 认证用户态以 `AuthContext` 为权威，这是有意决策，见 [DECISIONS.md](DECISIONS.md) D003 与 `web/docs/auth-architecture.md`。
 - 前端保留 protobuf/Connect 风格调用面，通过 Vite/Vitest alias 指向 shims（[vite.config.mts](../web/vite.config.mts)）；不要误认为项目仍在使用 gRPC 后端。
-- 当前 D1 多步写入均为顺序执行，没有 `batch`/事务；新功能不能假设跨语句原子性（例：`worker/src/routes/memos.ts` 删除 memo、附件重绑与标签批量重命名）。
+- 关键多步写入路径（memo 创建带附件/评论、memo 删除、附件重绑与批量删除、标签批量重命名、关系重置、用户删除）已通过 `worker/src/db/batch.ts` 的 `runD1Batch`（按 100 条分块调用 `db.batch()`）原子收敛；超过单块上限时跨块仍为分段提交，新功能设计多步写入应复用 `runD1Batch`（参见 [DECISIONS.md](DECISIONS.md) D010）。
 - `/api/v1/sse` 目前仅心跳（`worker/src/routes/sse.ts`），实时刷新主要依赖前端焦点/可见性事件。
 
 ## 构建、运行与部署

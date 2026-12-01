@@ -475,3 +475,110 @@ test("rolls back multi-step memo delete and attachment rebind atomically via D1 
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM attachment WHERE uid = ?").get(att.uid).c, 1);
   assert.equal(objects.size, 1);
 });
+
+test("resolves UID-based memo relations, validates access/self-links, and preserves comments", async () => {
+  const aliceMemoRes = await request("/api/v1/memos", {
+    method: "POST",
+    ...asUser("alice", { content: "alice primary memo", visibility: "PUBLIC" }),
+  });
+  const aliceMemo = await aliceMemoRes.json();
+  const aliceUid = aliceMemo.name.replace("memos/", "");
+
+  const targetRes = await request("/api/v1/memos", {
+    method: "POST",
+    ...asUser("alice", { content: "alice target memo", visibility: "PRIVATE" }),
+  });
+  const targetUid = (await targetRes.json()).name.replace("memos/", "");
+
+  const bobPrivateRes = await request("/api/v1/memos", {
+    method: "POST",
+    ...asUser("bob", { content: "bob private memo", visibility: "PRIVATE" }),
+  });
+  const bobPrivateUid = (await bobPrivateRes.json()).name.replace("memos/", "");
+
+  // Create a comment on alice's memo before updating REFERENCE relations.
+  const commentRes = await request(`/api/v1/memos/${aliceUid}/comments`, {
+    method: "POST",
+    ...asUser("bob", { content: "nice memo" }),
+  });
+  assert.equal(commentRes.status, 201);
+
+  // Reject self-reference, non-existent target, and inaccessible private memo.
+  assert.equal(
+    (await request(`/api/v1/memos/${aliceUid}/relations`, {
+      method: "PATCH",
+      ...asUser("alice", { relations: [{ relatedMemoName: `memos/${aliceUid}`, type: "REFERENCE" }] }),
+    })).status,
+    400,
+  );
+  assert.equal(
+    (await request(`/api/v1/memos/${aliceUid}/relations`, {
+      method: "PATCH",
+      ...asUser("alice", { relations: [{ relatedMemoName: "memos/missing-uid", type: "REFERENCE" }] }),
+    })).status,
+    404,
+  );
+  assert.equal(
+    (await request(`/api/v1/memos/${aliceUid}/relations`, {
+      method: "PATCH",
+      ...asUser("alice", { relations: [{ relatedMemoName: `memos/${bobPrivateUid}`, type: "REFERENCE" }] }),
+    })).status,
+    403,
+  );
+
+  // Valid UID-based reference relation succeeds and keeps existing COMMENT relation intact.
+  const updateRelRes = await request(`/api/v1/memos/${aliceUid}/relations`, {
+    method: "PATCH",
+    ...asUser("alice", { relations: [{ relatedMemoName: `memos/${targetUid}`, relatedMemoId: targetUid, type: "REFERENCE" }] }),
+  });
+  assert.equal(updateRelRes.status, 200);
+  const relBody = await updateRelRes.json();
+  assert.deepEqual(
+    relBody.relations.map((r) => r.type).sort(),
+    ["COMMENT", "REFERENCE"],
+  );
+
+  const memoGet = await (await request(`/api/v1/memos/${aliceUid}`, asUser("alice"))).json();
+  assert.ok(memoGet.relations.some((r) => r.type === "REFERENCE" && r.relatedMemo.name === `memos/${targetUid}`));
+  assert.ok(memoGet.relations.some((r) => r.type === "COMMENT"));
+});
+
+test("keeps R2 objects intact when attachment batchDelete D1 fails and blocks SSRF redirects", async () => {
+  const form = new FormData();
+  form.append("file", new File(["keep-me"], "keep.txt", { type: "text/plain" }));
+  const uploadRes = await request("/api/v1/attachments", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${tokens.alice}` },
+    body: form,
+  });
+  const att = await uploadRes.json();
+
+  failOnBatchSqlPattern = "DELETE FROM attachment WHERE id IN";
+  const batchDelRes = await request("/api/v1/attachments/batchDelete", {
+    method: "POST",
+    ...asUser("alice", { names: [att.name] }),
+  });
+  assert.equal(batchDelRes.status, 500);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM attachment WHERE uid = ?").get(att.uid).c, 1);
+  assert.equal(objects.size, 1);
+
+  // Also verify atomic rollback of memo creation when attachment binding step fails.
+  failOnBatchSqlPattern = "UPDATE attachment SET memo_id = (SELECT id FROM memo WHERE uid = ?)";
+  const createFailRes = await request("/api/v1/memos", {
+    method: "POST",
+    ...asUser("alice", { content: "should roll back", visibility: "PRIVATE", attachments: [att.name] }),
+  });
+  assert.equal(createFailRes.status, 500);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM memo WHERE content = 'should roll back'").get().c, 0);
+
+  // Link metadata must reject redirect to private/loopback IPv4-mapped IPv6 targets.
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith("https://example.com/start")) {
+      return new Response(null, { status: 302, headers: { location: "http://[::ffff:127.0.0.1]/secret" } });
+    }
+    throw new Error("Should not fetch blocked redirect target");
+  };
+  const metaRes = await request(`/api/v1/memos/-/linkMetadata?url=${encodeURIComponent("https://example.com/start")}`, asUser("alice"));
+  assert.equal(metaRes.status, 200);
+  assert.deepEqual(await metaRes.json(), { title: "", description: "", image: "" });
+});

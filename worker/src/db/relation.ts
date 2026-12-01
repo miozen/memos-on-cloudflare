@@ -40,13 +40,15 @@ function chunkValues<T>(values: T[], size: number): T[][] {
 export async function setRelations(
   db: D1Database,
   memoId: number,
-  relations: { relatedMemoId: number; type: string }[]
+  relations: { relatedMemoId: number; type: string }[],
+  replaceType: "REFERENCE" | "COMMENT" = "REFERENCE",
 ): Promise<void> {
   const statements: D1PreparedStatement[] = [
-    db.prepare("DELETE FROM memo_relation WHERE memo_id = ?").bind(memoId),
+    db.prepare("DELETE FROM memo_relation WHERE memo_id = ? AND type = ?").bind(memoId, replaceType),
   ];
 
-  for (const chunk of chunkValues(relations, 300)) {
+  const scopedRelations = relations.filter((rel) => rel.type === replaceType);
+  for (const chunk of chunkValues(scopedRelations, 300)) {
     const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
     const params = chunk.flatMap((rel) => [memoId, rel.relatedMemoId, rel.type]);
     statements.push(

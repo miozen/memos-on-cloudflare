@@ -112,8 +112,25 @@ export function isBlockedPublicHostname(hostname: string): boolean {
   if (!host || host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal") {
     return true;
   }
-  if (host === "::1" || (host.includes(":") && (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")))) {
+  if (
+    host === "::" ||
+    host === "::1" ||
+    (host.includes(":") && (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")))
+  ) {
     return true;
+  }
+  if (host.startsWith("::ffff:")) {
+    const mapped = host.slice("::ffff:".length);
+    if (mapped.includes(".")) {
+      return isBlockedPublicHostname(mapped);
+    }
+    const hexMatch = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexMatch) {
+      const hi = Number.parseInt(hexMatch[1], 16);
+      const lo = Number.parseInt(hexMatch[2], 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isBlockedPublicHostname(ipv4);
+    }
   }
 
   const ipv4Parts = host.split(".");

@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env, UserPayload } from "../types";
 import { authOptional, authRequired } from "../middleware/auth";
 import * as settingDB from "../db/setting";
+import { runD1Batch } from "../db/batch";
 import { createErrorBody } from "../error";
 import { deleteCachedKeys } from "../cache";
 import { chunkValues, createPlaceholders, parsePageSize, parsePageTokenOffset } from "../validation";
@@ -330,12 +331,15 @@ attachmentRoutes.delete("/:id", authRequired, async (c) => {
     return c.json({ error: "Permission denied" }, 403);
   }
 
-  // Delete from R2
+  // Delete D1 metadata first so failed DB deletes never leave rows pointing to missing R2 objects.
+  await c.env.DB.prepare("DELETE FROM attachment WHERE id = ?").bind(att.id).run();
+
   if (att.reference) {
-    await c.env.BUCKET.delete(att.reference);
+    await c.env.BUCKET.delete(att.reference).catch((error) => {
+      console.warn(`Failed to delete R2 object ${att.reference}`, error);
+    });
   }
 
-  await c.env.DB.prepare("DELETE FROM attachment WHERE id = ?").bind(att.id).run();
   await deleteCachedKeys(c.env.CACHE, ["instance:stats"]);
   return c.json({});
 });
@@ -351,13 +355,15 @@ attachmentRoutes.post("/:action", authRequired, async (c) => {
   const attachments = await findAttachmentsByTokens(c.env.DB, (body.names || body.ids || []).map(String));
   const deletableAttachments = attachments.filter((att) => att.creator_id === user.id || user.role === "ADMIN");
 
-  await Promise.all(deletableAttachments.map((att) => att.reference ? c.env.BUCKET.delete(att.reference) : Promise.resolve()));
-
   const attachmentIds = deletableAttachments.map((att) => att.id);
-  for (const chunk of chunkValues(attachmentIds, 900)) {
-    await c.env.DB.prepare(
-      `DELETE FROM attachment WHERE id IN (${createPlaceholders(chunk.length)})`
-    ).bind(...chunk).run();
+  const deleteStatements = chunkValues(attachmentIds, 900).map((chunk) =>
+    c.env.DB.prepare(`DELETE FROM attachment WHERE id IN (${createPlaceholders(chunk.length)})`).bind(...chunk),
+  );
+  await runD1Batch(c.env.DB, deleteStatements);
+
+  const r2Keys = deletableAttachments.map((att) => att.reference).filter((ref): ref is string => Boolean(ref));
+  if (r2Keys.length > 0) {
+    await Promise.allSettled(r2Keys.map((key) => c.env.BUCKET.delete(key)));
   }
 
   await deleteCachedKeys(c.env.CACHE, ["instance:stats"]);

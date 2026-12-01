@@ -500,6 +500,40 @@ function getAttachmentReference(value: unknown): string {
   return "";
 }
 
+const MAX_LINK_METADATA_REDIRECTS = 3;
+
+async function fetchPublicUrlWithSafeRedirects(initialUrl: string): Promise<Response | null> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_LINK_METADATA_REDIRECTS; hop++) {
+    const resp = await fetch(currentUrl, {
+      headers: { "User-Agent": "cfmemos-bot/1.0" },
+      redirect: "manual",
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get("location");
+      if (!location || hop === MAX_LINK_METADATA_REDIRECTS) {
+        return null;
+      }
+      let nextCandidate: string;
+      try {
+        nextCandidate = new URL(location, currentUrl).toString();
+      } catch {
+        return null;
+      }
+      const safeNextUrl = normalizeLinkMetadataUrl(nextCandidate);
+      if (!safeNextUrl) {
+        return null;
+      }
+      currentUrl = safeNextUrl;
+      continue;
+    }
+
+    return resp;
+  }
+  return null;
+}
+
 async function getLinkMetadata(env: Env, url: string, includeUrl = false): Promise<LinkMetadata> {
   const cacheKey = `link-metadata:${await sha256Hex(url)}`;
   const cached = await getCachedJson<LinkMetadata>(env.CACHE, cacheKey);
@@ -509,10 +543,10 @@ async function getLinkMetadata(env: Env, url: string, includeUrl = false): Promi
 
   let metadata: LinkMetadata;
   try {
-    const resp = await fetch(url, {
-      headers: { "User-Agent": "cfmemos-bot/1.0" },
-      redirect: "follow",
-    });
+    const resp = await fetchPublicUrlWithSafeRedirects(url);
+    if (!resp) {
+      return emptyLinkMetadata(includeUrl ? url : undefined);
+    }
     const html = await resp.text();
 
     const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
@@ -589,22 +623,39 @@ async function resolveAttachmentIds(db: D1Database, user: UserPayload, reference
   return ids;
 }
 
-async function setMemoAttachments(db: D1Database, memoId: number, user: UserPayload, references: unknown[]) {
-  const attachmentIds = await resolveAttachmentIds(db, user, references);
-  const statements: D1PreparedStatement[] = [
-    db.prepare("UPDATE attachment SET memo_id = NULL WHERE memo_id = ?").bind(memoId),
-  ];
+function buildBindAttachmentsStatements(
+  db: D1Database,
+  memoTarget: { id: number } | { uid: string },
+  user: UserPayload,
+  attachmentIds: number[],
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  const memoIdExpr = "id" in memoTarget ? "?" : "(SELECT id FROM memo WHERE uid = ?)";
+  const memoBindValue = "id" in memoTarget ? memoTarget.id : memoTarget.uid;
 
   for (const chunk of chunkValues(attachmentIds, 900)) {
     const placeholders = createPlaceholders(chunk.length);
     if (user.role === "ADMIN") {
-      statements.push(db.prepare(`UPDATE attachment SET memo_id = ? WHERE id IN (${placeholders})`).bind(memoId, ...chunk));
+      statements.push(
+        db.prepare(`UPDATE attachment SET memo_id = ${memoIdExpr} WHERE id IN (${placeholders})`).bind(memoBindValue, ...chunk),
+      );
     } else {
       statements.push(
-        db.prepare(`UPDATE attachment SET memo_id = ? WHERE id IN (${placeholders}) AND creator_id = ?`).bind(memoId, ...chunk, user.id),
+        db
+          .prepare(`UPDATE attachment SET memo_id = ${memoIdExpr} WHERE id IN (${placeholders}) AND creator_id = ?`)
+          .bind(memoBindValue, ...chunk, user.id),
       );
     }
   }
+  return statements;
+}
+
+async function setMemoAttachments(db: D1Database, memoId: number, user: UserPayload, references: unknown[]) {
+  const attachmentIds = await resolveAttachmentIds(db, user, references);
+  const statements: D1PreparedStatement[] = [
+    db.prepare("UPDATE attachment SET memo_id = NULL WHERE memo_id = ?").bind(memoId),
+    ...buildBindAttachmentsStatements(db, { id: memoId }, user, attachmentIds),
+  ];
 
   await runD1Batch(db, statements);
 }
@@ -649,8 +700,7 @@ memoRoutes.post("/", authRequired, async (c) => {
     ...parseMemoPayload(content),
     ...(location ? { location } : {}),
   };
-
-  const memo = await memoDB.createMemo(c.env.DB, {
+  const createData: memoDB.CreateMemoData = {
     uid,
     creatorId: user.id,
     content,
@@ -658,10 +708,22 @@ memoRoutes.post("/", authRequired, async (c) => {
     payload: JSON.stringify(payload),
     createdTs,
     updatedTs,
-  });
+  };
 
-  if (Array.isArray(body.attachments) && body.attachments.length > 0) {
-    await setMemoAttachments(c.env.DB, memo.id, user, body.attachments);
+  const attachmentIds =
+    Array.isArray(body.attachments) && body.attachments.length > 0
+      ? await resolveAttachmentIds(c.env.DB, user, body.attachments)
+      : [];
+
+  let memo: memoDB.MemoRow;
+  if (attachmentIds.length > 0) {
+    await runD1Batch(c.env.DB, [
+      memoDB.prepareCreateMemoStatement(c.env.DB, createData),
+      ...buildBindAttachmentsStatements(c.env.DB, { uid }, user, attachmentIds),
+    ]);
+    memo = (await memoDB.getMemoByUid(c.env.DB, uid))!;
+  } else {
+    memo = await memoDB.createMemo(c.env.DB, createData);
   }
 
   await notifyMentionedUsers(c, {
@@ -1089,6 +1151,76 @@ memoRoutes.delete("/:id", authRequired, async (c) => {
   return c.json({});
 });
 
+async function listVisibleRelationRows(db: D1Database, memoId: number, user?: UserPayload) {
+  const relations = await relationDB.listRelations(db, memoId);
+  const otherMemoIds = relations.map((relation) => (relation.memo_id === memoId ? relation.related_memo_id : relation.memo_id));
+  const otherMemoMap = await getMemoSnippetMapByIds(db, otherMemoIds);
+  const visibleRelations: relationDB.RelationRow[] = [];
+  for (const relation of relations) {
+    const otherMemoId = relation.memo_id === memoId ? relation.related_memo_id : relation.memo_id;
+    const otherMemo = otherMemoMap.get(otherMemoId);
+    if (!otherMemo || !getMemoReadDeniedStatus(otherMemo, user)) {
+      visibleRelations.push(relation);
+    }
+  }
+  return visibleRelations;
+}
+
+function extractRelatedMemoToken(item: unknown): string | undefined {
+  if (!item || typeof item !== "object") {
+    return undefined;
+  }
+  const raw = item as {
+    relatedMemoId?: unknown;
+    relatedMemoUid?: unknown;
+    relatedMemoName?: unknown;
+    relatedMemo?: { name?: unknown } | null;
+  };
+  const candidate = raw.relatedMemoName ?? raw.relatedMemo?.name ?? raw.relatedMemoUid ?? raw.relatedMemoId;
+  if (typeof candidate === "number") {
+    return Number.isInteger(candidate) && candidate > 0 ? String(candidate) : undefined;
+  }
+  if (typeof candidate === "string") {
+    const trimmed = candidate.trim();
+    if (!trimmed) return undefined;
+    return trimmed.startsWith("memos/") ? trimmed.slice("memos/".length) : trimmed;
+  }
+  return undefined;
+}
+
+async function resolveMemosByTokens(db: D1Database, tokens: string[]): Promise<Map<string, memoDB.MemoRow>> {
+  const memoByToken = new Map<string, memoDB.MemoRow>();
+  const uniqueTokens = [...new Set(tokens)].filter(Boolean);
+  if (uniqueTokens.length === 0) {
+    return memoByToken;
+  }
+
+  for (const tokenChunk of chunkValues(uniqueTokens, 450)) {
+    const numericIds = tokenChunk
+      .map((token) => Number(token))
+      .filter((num) => Number.isInteger(num) && num > 0);
+    const conditions = [`uid IN (${createPlaceholders(tokenChunk.length)})`];
+    const params: Array<string | number> = [...tokenChunk];
+
+    if (numericIds.length > 0) {
+      conditions.push(`id IN (${createPlaceholders(numericIds.length)})`);
+      params.push(...numericIds);
+    }
+
+    const { results } = await db
+      .prepare(`SELECT * FROM memo WHERE ${conditions.join(" OR ")}`)
+      .bind(...params)
+      .all<memoDB.MemoRow>();
+
+    for (const row of results) {
+      memoByToken.set(row.uid, row);
+      memoByToken.set(String(row.id), row);
+    }
+  }
+
+  return memoByToken;
+}
+
 // --- Memo Relations ---
 memoRoutes.get("/:id/relations", authOptional, async (c) => {
   const id = c.req.param("id");
@@ -1102,17 +1234,7 @@ memoRoutes.get("/:id/relations", authOptional, async (c) => {
     return c.json({ error: getMemoReadErrorMessage(deniedStatus) }, deniedStatus);
   }
 
-  const relations = await relationDB.listRelations(c.env.DB, memo.id);
-  const otherMemoIds = relations.map((relation) => relation.memo_id === memo.id ? relation.related_memo_id : relation.memo_id);
-  const otherMemoMap = await getMemoSnippetMapByIds(c.env.DB, otherMemoIds);
-  const visibleRelations: relationDB.RelationRow[] = [];
-  for (const relation of relations) {
-    const otherMemoId = relation.memo_id === memo.id ? relation.related_memo_id : relation.memo_id;
-    const otherMemo = otherMemoMap.get(otherMemoId);
-    if (!otherMemo || !getMemoReadDeniedStatus(otherMemo, user)) {
-      visibleRelations.push(relation);
-    }
-  }
+  const visibleRelations = await listVisibleRelationRows(c.env.DB, memo.id, user);
   return c.json({ relations: visibleRelations });
 });
 
@@ -1127,9 +1249,49 @@ memoRoutes.patch("/:id/relations", authRequired, async (c) => {
     return c.json({ error: "Permission denied" }, 403);
   }
 
-  const body = await c.req.json<{ relations: { relatedMemoId: number; type: string }[] }>();
-  await relationDB.setRelations(c.env.DB, memo.id, body.relations || []);
-  const relations = await relationDB.listRelations(c.env.DB, memo.id);
+  const body = await c.req.json<{ relations?: unknown }>();
+  if (body.relations !== undefined && !Array.isArray(body.relations)) {
+    return c.json({ error: "relations must be an array" }, 400);
+  }
+
+  const rawRelations = Array.isArray(body.relations) ? body.relations : [];
+  const requestedTokens: string[] = [];
+  for (const item of rawRelations) {
+    const rawType = item && typeof item === "object" ? (item as { type?: unknown }).type : undefined;
+    if (rawType !== undefined && rawType !== "REFERENCE" && rawType !== 1) {
+      return c.json({ error: "Only REFERENCE relations can be updated via this endpoint" }, 400);
+    }
+    const token = extractRelatedMemoToken(item);
+    if (!token) {
+      return c.json({ error: "Invalid related memo reference" }, 400);
+    }
+    requestedTokens.push(token);
+  }
+
+  const targetMap = await resolveMemosByTokens(c.env.DB, requestedTokens);
+  const resolvedRelations: { relatedMemoId: number; type: string }[] = [];
+  const seenRelatedIds = new Set<number>();
+
+  for (const token of requestedTokens) {
+    const targetMemo = targetMap.get(token);
+    if (!targetMemo) {
+      return c.json({ error: "Related memo not found" }, 404);
+    }
+    const readDeniedStatus = getMemoReadDeniedStatus(targetMemo, user);
+    if (readDeniedStatus) {
+      return c.json({ error: getMemoReadErrorMessage(readDeniedStatus) }, readDeniedStatus);
+    }
+    if (targetMemo.id === memo.id) {
+      return c.json({ error: "Cannot link a memo to itself" }, 400);
+    }
+    if (!seenRelatedIds.has(targetMemo.id)) {
+      seenRelatedIds.add(targetMemo.id);
+      resolvedRelations.push({ relatedMemoId: targetMemo.id, type: "REFERENCE" });
+    }
+  }
+
+  await relationDB.setRelations(c.env.DB, memo.id, resolvedRelations, "REFERENCE");
+  const relations = await listVisibleRelationRows(c.env.DB, memo.id, user);
   return c.json({ relations });
 });
 
@@ -1174,26 +1336,29 @@ memoRoutes.post("/:id/comments", authRequired, async (c) => {
     ...(body.location ? { location: body.location } : {}),
   };
 
-  const comment = await memoDB.createMemo(c.env.DB, {
-    uid,
-    creatorId: user.id,
-    content: commentContent,
-    visibility: commentVisibility,
-    payload: JSON.stringify({
-      ...payload,
-      parent: `memos/${parentMemo.uid}`,
+  const attachmentIds =
+    Array.isArray(body.attachments) && body.attachments.length > 0
+      ? await resolveAttachmentIds(c.env.DB, user, body.attachments)
+      : [];
+
+  await runD1Batch(c.env.DB, [
+    memoDB.prepareCreateMemoStatement(c.env.DB, {
+      uid,
+      creatorId: user.id,
+      content: commentContent,
+      visibility: commentVisibility,
+      payload: JSON.stringify({
+        ...payload,
+        parent: `memos/${parentMemo.uid}`,
+      }),
     }),
-  });
+    ...buildBindAttachmentsStatements(c.env.DB, { uid }, user, attachmentIds),
+    c.env.DB
+      .prepare("INSERT OR IGNORE INTO memo_relation (memo_id, related_memo_id, type) SELECT ?, id, 'COMMENT' FROM memo WHERE uid = ?")
+      .bind(parentMemo.id, uid),
+  ]);
 
-  if (Array.isArray(body.attachments) && body.attachments.length > 0) {
-    await setMemoAttachments(c.env.DB, comment.id, user, body.attachments);
-  }
-
-  await relationDB.createRelation(c.env.DB, {
-    memoId: parentMemo.id,
-    relatedMemoId: comment.id,
-    type: "COMMENT",
-  });
+  const comment = (await memoDB.getMemoByUid(c.env.DB, uid))!;
 
   const excludeMentions = new Set<number>([user.id]);
   if (parentMemo.creator_id !== user.id) {

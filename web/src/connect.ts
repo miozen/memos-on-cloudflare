@@ -96,10 +96,18 @@ export const memoServiceClient = {
 
   async setMemoRelations(req: { name: string; relations: any[] }) {
     const id = extractId(req.name, "memos/");
-    const relations = (req.relations || []).map((r: any) => ({
-      relatedMemoId: Number(extractId(r.relatedMemo?.name || "", "memos/")),
-      type: r.type === 2 ? "COMMENT" : "REFERENCE",
-    }));
+    type RelationInput = { type?: unknown; memo?: { name?: string }; relatedMemo?: { name?: string } };
+    const relations = (req.relations || [])
+      .filter((r: RelationInput): r is RelationInput & { relatedMemo: { name: string } } => {
+        const isReference = r?.type !== 2 && r?.type !== "COMMENT";
+        const isOutgoing = !r?.memo?.name || r.memo.name === req.name;
+        return isReference && isOutgoing && typeof r?.relatedMemo?.name === "string" && r.relatedMemo.name.length > 0;
+      })
+      .map((r: RelationInput & { relatedMemo: { name: string } }) => ({
+        relatedMemoName: r.relatedMemo.name,
+        relatedMemoId: extractId(r.relatedMemo.name, "memos/"),
+        type: "REFERENCE",
+      }));
     await apiRequest<any>("PATCH", `/api/v1/memos/${id}/relations`, { relations });
   },
 

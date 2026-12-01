@@ -457,4 +457,84 @@ describe("MemoBody tag positioning", () => {
       rectSpy.mockRestore();
     }
   });
+
+  it("does not oscillate collapse state when moving tags outside shrinks scrollHeight below maxHeight", () => {
+    const originalInnerHeight = window.innerHeight;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalScrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const originalClientWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 1000 }); // maxHeight = 600
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 600 });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        if ((this as HTMLElement).hasAttribute?.("data-memo-content")) {
+          // With inline tags inside, height exceeds 600px; once tags move outside, height drops below 600px.
+          return (this as HTMLElement).querySelector("[data-tag]") ? 620 : 580;
+        }
+        return 0;
+      },
+    });
+
+    let observerCallback: ResizeObserverCallback | null = null;
+    let observedEl: Element | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observerCallback = cb;
+      }
+      observe(target: Element) {
+        observedEl = target;
+      }
+      disconnect() {
+        observerCallback = null;
+        observedEl = null;
+      }
+      unobserve() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const { container } = renderMemoBody(
+        {
+          content: "接近折叠阈值的长文本内容\n#资料 #日常",
+          tags: ["资料", "日常"],
+          attachments: [],
+        },
+        {},
+        true,
+      );
+
+      // Initially collapsed and tags moved outside -> content scrollHeight is now 580 <= 600.
+      expect(screen.getByRole("button", { name: "memo.show-more" })).toBeInTheDocument();
+      expect(container.querySelector("[data-memo-content]")!.querySelectorAll("[data-tag]")).toHaveLength(0);
+      expect(screen.getByTestId("memo-tags")).toBeInTheDocument();
+
+      // Simulate ResizeObserver firing repeatedly after height shrank (would previously un-collapse and oscillate forever).
+      for (let i = 0; i < 5; i++) {
+        fireEvent(window, new Event("resize"));
+        if (observerCallback && observedEl) {
+          observerCallback([{ target: observedEl } as ResizeObserverEntry], {} as ResizeObserver);
+        }
+      }
+
+      // Remains stably collapsed without bouncing back to un-collapsed.
+      expect(screen.getByRole("button", { name: "memo.show-more" })).toBeInTheDocument();
+      expect(container.querySelector("[data-memo-content]")!.querySelectorAll("[data-tag]")).toHaveLength(0);
+      expect(screen.getByTestId("memo-tags")).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: originalInnerHeight });
+      globalThis.ResizeObserver = originalResizeObserver;
+      if (originalScrollHeightDesc) {
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", originalScrollHeightDesc);
+      } else {
+        delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      }
+      if (originalClientWidthDesc) {
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", originalClientWidthDesc);
+      } else {
+        delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+      }
+    }
+  });
 });

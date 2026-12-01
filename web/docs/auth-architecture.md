@@ -43,10 +43,10 @@ For Memos (a notes app where user profile rarely changes), AuthContext is the ri
 
 ### Future Considerations
 
-The unused `useCurrentUserQuery()` hook in `useUserQueries.ts` is kept for potential future use. If requirements change (e.g., real-time collaboration on user profiles), migration path is clear:
+If requirements change in the future (e.g., real-time collaboration on user profiles), a migration path to React Query is clear:
 
 1. Remove AuthContext
-2. Use `useCurrentUserQuery()` everywhere
+2. Introduce and use a `useCurrentUserQuery()` hook everywhere
 3. Handle loading states in components
 4. Add suspense boundaries if needed
 

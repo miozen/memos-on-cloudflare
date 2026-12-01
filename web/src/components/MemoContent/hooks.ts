@@ -5,9 +5,11 @@ import type { ContentCompactView } from "./types";
 export const useCompactMode = (enabled: boolean) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<ContentCompactView | undefined>(undefined);
+  const modeRef = useRef<ContentCompactView | undefined>(undefined);
 
   useEffect(() => {
     if (!enabled) {
+      modeRef.current = undefined;
       setMode(undefined);
       return;
     }
@@ -15,19 +17,40 @@ export const useCompactMode = (enabled: boolean) => {
     const element = containerRef.current;
     if (!element) return;
 
+    let collapsedAt: { width: number; maxHeight: number } | null = null;
+    let uncollapsedAt: { width: number; maxHeight: number } | null = null;
+
     const evaluate = () => {
-      const maxHeight = getMaxDisplayHeight();
-      const measuredHeight = Math.max(element.scrollHeight, element.getBoundingClientRect().height);
-      setMode((prev) => {
-        if (prev === undefined) {
-          return measuredHeight > maxHeight ? "ALL" : undefined;
+      const maxHeight = Math.floor(getMaxDisplayHeight());
+      const scrollHeight = Math.ceil(element.scrollHeight);
+      const measuredHeight = scrollHeight > 0 ? scrollHeight : Math.ceil(element.getBoundingClientRect().height);
+      const currentWidth = element.clientWidth;
+      const currentMode = modeRef.current;
+
+      if (currentMode === undefined) {
+        if (uncollapsedAt && currentWidth >= uncollapsedAt.width && maxHeight >= uncollapsedAt.maxHeight) {
+          return;
         }
-        // Only un-collapse if scrollHeight genuinely shrunk within maxHeight (avoids false folds when tags move outside).
-        if (element.scrollHeight > 0 && element.scrollHeight <= maxHeight) {
-          return undefined;
+        if (measuredHeight > maxHeight) {
+          uncollapsedAt = null;
+          collapsedAt = { width: currentWidth, maxHeight };
+          modeRef.current = "ALL";
+          setMode("ALL");
         }
-        return prev;
-      });
+        return;
+      }
+
+      // Moving tags outside (`hideTags = true`) shrinks `scrollHeight` on borderline memos.
+      // Only un-collapse when the layout viewport genuinely expanded (ignoring small vertical URL-bar resizes),
+      // so tag extraction or subpixel rounding never causes an infinite collapse/un-collapse loop.
+      const layoutExpanded = !collapsedAt || currentWidth > collapsedAt.width || maxHeight >= collapsedAt.maxHeight + 100;
+
+      if (layoutExpanded && scrollHeight > 0 && scrollHeight <= maxHeight) {
+        collapsedAt = null;
+        uncollapsedAt = { width: currentWidth, maxHeight };
+        modeRef.current = undefined;
+        setMode(undefined);
+      }
     };
 
     evaluate();
@@ -47,9 +70,13 @@ export const useCompactMode = (enabled: boolean) => {
   }, [enabled]);
 
   const toggle = useCallback(() => {
-    if (!mode) return;
-    setMode(COMPACT_STATES[mode].next);
-  }, [mode]);
+    setMode((prev) => {
+      if (!prev) return prev;
+      const next = COMPACT_STATES[prev].next;
+      modeRef.current = next;
+      return next;
+    });
+  }, []);
 
   return { containerRef, mode, toggle };
 };
